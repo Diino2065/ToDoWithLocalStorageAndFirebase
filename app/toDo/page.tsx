@@ -1,6 +1,8 @@
 "use client";
 
 import React, { JSX, useEffect, useMemo, useState } from "react";
+import { doc, onSnapshot, setDoc, getDoc } from "firebase/firestore";
+import { db } from "../../lib/firebase";
 
 type Todo = { id: string; text: string; done: boolean };
 type User = { id: string; name: string; todos: Todo[] };
@@ -37,12 +39,60 @@ export default function ToDoDashboard(): JSX.Element {
   const [newTodoText, setNewTodoText] = useState("");
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(users));
-    } catch (e) {
-      // ignore
-    }
+   
   }, [users]);
+
+  // Avoid creating Firestore references at module load time (can run during SSR).
+  function getStateRef() {
+    return doc(db, "todoApp", "dashboard");
+  }
+
+
+  useEffect(() => {
+    let mounted = true;
+    const stateRef = getStateRef();
+    const unsub = onSnapshot(
+      stateRef,
+      (snap: any) => {
+        if (!mounted) return;
+        if (snap.exists()) {
+          const data = snap.data() as any;
+          if (data?.users) setUsers(data.users as User[]);
+        }
+      },
+      (err: any) => {
+        console.error("Firestore onSnapshot error:", err);
+      }
+    );
+
+    
+    (async () => {
+      try {
+        const existing = await getDoc(stateRef);
+        if (!existing.exists()) {
+          await setDoc(stateRef, { users: users });
+        }
+      } catch (e) {
+      
+        console.warn("Could not initialize Firestore state", e);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, []);
+
+  
+  async function syncUsersToFirestore(newUsers: User[]) {
+    try {
+      const stateRef = getStateRef();
+      await setDoc(stateRef, { users: newUsers });
+    } catch (e) {
+      console.error("Failed to write users to Firestore", e);
+    }
+  }
 
   useEffect(() => {
     try {
@@ -58,13 +108,17 @@ export default function ToDoDashboard(): JSX.Element {
     const name = newUserName.trim();
     if (!name) return;
     const user: User = { id: makeId("user"), name, todos: [] };
-    setUsers((s) => [...s, user]);
+    const newUsers = [...users, user];
+    setUsers(newUsers);
+    void syncUsersToFirestore(newUsers);
     setNewUserName("");
     setSelectedUserId(user.id);
   }
 
   function deleteUser(userId: string) {
-    setUsers((s) => s.filter((u) => u.id !== userId));
+    const newUsers = users.filter((u) => u.id !== userId);
+    setUsers(newUsers);
+    void syncUsersToFirestore(newUsers);
     if (selectedUserId === userId) setSelectedUserId(null);
   }
 
@@ -73,22 +127,26 @@ export default function ToDoDashboard(): JSX.Element {
     const text = newTodoText.trim();
     if (!text) return;
     const todo: Todo = { id: makeId("toDo"), text, done: false };
-    setUsers((s) => s.map((u) => (u.id === selectedUser.id ? { ...u, todos: [...u.todos, todo] } : u)));
+    const newUsers = users.map((u) => (u.id === selectedUser.id ? { ...u, todos: [...u.todos, todo] } : u));
+    setUsers(newUsers);
+    void syncUsersToFirestore(newUsers);
     setNewTodoText("");
   }
 
   function toggleTodo(todoId: string) {
     if (!selectedUser) return;
-    setUsers((s) =>
-      s.map((u) =>
-        u.id === selectedUser.id ? { ...u, todos: u.todos.map((t) => (t.id === todoId ? { ...t, done: !t.done } : t)) } : u
-      )
+    const newUsers = users.map((u) =>
+      u.id === selectedUser.id ? { ...u, todos: u.todos.map((t) => (t.id === todoId ? { ...t, done: !t.done } : t)) } : u
     );
+    setUsers(newUsers);
+    void syncUsersToFirestore(newUsers);
   }
 
   function deleteTodo(todoId: string) {
     if (!selectedUser) return;
-    setUsers((s) => s.map((u) => (u.id === selectedUser.id ? { ...u, todos: u.todos.filter((t) => t.id !== todoId) } : u)));
+    const newUsers = users.map((u) => (u.id === selectedUser.id ? { ...u, todos: u.todos.filter((t) => t.id !== todoId) } : u));
+    setUsers(newUsers);
+    void syncUsersToFirestore(newUsers);
   }
 
   return (
@@ -388,7 +446,7 @@ if (typeof document !== "undefined") {
         document.head.appendChild(styleEl);
     }
 
-    // Find the dashboard root by locating the H1 with the known title and mark its closest div as the scoped root.
+   
     function markDashboardRoot() {
         const headings = Array.from(document.querySelectorAll("h1"));
         for (const h of headings) {
@@ -402,7 +460,7 @@ if (typeof document !== "undefined") {
         }
     }
 
-    // Run immediately and observe for late mount (client SPA navigation)
+   
     markDashboardRoot();
 
     const observer = new MutationObserver(() => markDashboardRoot());
